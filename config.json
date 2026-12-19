@@ -1,0 +1,16 @@
+{
+  "enabled": false,
+  "mode": "south",
+  "days": 3,
+  "threshold": 5000000,
+  "routes": {
+    "south": [
+      {"origin": "PGU", "destination": "TBZ", "name": "عسلویه → تبریز"},
+      {"origin": "SYZ", "destination": "TBZ", "name": "شیراز → تبریز"}
+    ],
+    "tabriz": [
+      {"origin": "TBZ", "destination": "PGU", "name": "تبریز → عسلویه"},
+      {"origin": "TBZ", "destination": "SYZ", "name": "تبریز → شیراز"}
+    ]
+  }
+}

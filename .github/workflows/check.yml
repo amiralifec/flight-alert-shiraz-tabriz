@@ -1,0 +1,28 @@
+name: Flight Price Checker
+
+on:
+  schedule:
+    # هر ۲ ساعت یک‌بار (UTC)
+    - cron: "0 */2 * * *"
+  workflow_dispatch:  # امکان اجرای دستی
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run checker
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python checker.py
