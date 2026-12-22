@@ -1,5 +1,5 @@
 {
-  "enabled": false,
+  "enabled": true,
   "mode": "south",
   "days": 3,
   "threshold": 5000000,
