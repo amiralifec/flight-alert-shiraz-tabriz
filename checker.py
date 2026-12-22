@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """
 Flight price checker for Shiraz / Asaluyeh ↔ Tabriz
-- Dual threshold: warning (8M) + urgent (5M)
-- Prefer early morning / late night flights
-- Heartbeat always shows cheapest prices + links
-- Links to Alibaba + FlyToday
+Sources: MrBilit (primary) + Alibaba
+Dual threshold + heartbeat with cheapest prices and links
 """
 
 import json
@@ -21,12 +19,19 @@ CHAT_ID = os.environ.get("CHAT_ID", "")
 
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
-HEADERS = {
+ALIBABA_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Referer": "https://www.alibaba.ir/",
     "Origin": "https://www.alibaba.ir",
-    "ab-channel": "WEB-NEW,PRODUCTION,CSR,www.alibaba.ir,N,Chrome,120.0.0.0,N,N,Windows",
+}
+
+MRBILIT_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Content-Type": "application/json",
+    "Origin": "https://mrbilit.com",
+    "Referer": "https://mrbilit.com/",
 }
 
 
@@ -65,8 +70,8 @@ def make_alibaba_link(origin: str, destination: str, date_str: str) -> str:
     return f"https://www.alibaba.ir/flights/{origin}-{destination}?departing={date_str}&adult=1&child=0&infant=0"
 
 
-def make_flytoday_link(origin: str, destination: str, date_str: str) -> str:
-    return f"https://www.flytoday.ir/flight/search?departure={origin}&arrival={destination}&departureDate={date_str}&adult=1"
+def make_mrbilit_link(origin: str, destination: str, date_str: str) -> str:
+    return f"https://mrbilit.com/flights/{origin}-{destination}?departing={date_str}&adult=1"
 
 
 def parse_hour(time_str: str) -> int:
@@ -81,24 +86,110 @@ def is_preferred_time(time_str: str) -> bool:
     return h <= 8 or h >= 21
 
 
-def extract_price(f: dict) -> int:
-    price_rial = f.get("price") or f.get("adultPrice") or f.get("fare") or f.get("totalPrice") or 0
-    if isinstance(price_rial, dict):
-        price_rial = (
-            price_rial.get("adult")
-            or price_rial.get("amount")
-            or price_rial.get("total")
-            or price_rial.get("value")
-            or 0
-        )
+def to_toman(value) -> int:
     try:
-        price_rial = int(price_rial)
+        v = int(value)
     except Exception:
         return 0
-    # اگر خیلی بزرگ بود احتمالاً ریال است
-    if price_rial > 100000:
-        return price_rial // 10
-    return price_rial
+    if v > 100000:
+        return v // 10
+    return v
+
+
+def search_mrbilit(origin: str, destination: str, date_str: str):
+    """مستربلیط – پوشش بهتر برای مسیرهای جنوب ↔ تبریز"""
+    url = "https://flight.atighgasht.com/api/Flights"
+    body = {
+        "AdultCount": 1,
+        "ChildCount": 0,
+        "InfantCount": 0,
+        "CabinClass": "All",
+        "Baggage": True,
+        "IncludeFlightsWithHigherCapacity": False,
+        "Routes": [
+            {
+                "OriginCode": origin,
+                "DestinationCode": destination,
+                "DepartureDate": date_str,
+            }
+        ],
+    }
+    try:
+        r = requests.post(url, json=body, headers=MRBILIT_HEADERS, timeout=30)
+        if r.status_code != 200:
+            print(f"MrBilit status {r.status_code} for {origin}-{destination} {date_str}")
+            return []
+
+        data = r.json()
+        flights_raw = data.get("Flights") or []
+        flights = []
+
+        for fl in flights_raw:
+            try:
+                prices = fl.get("Prices") or []
+                if not prices:
+                    continue
+
+                # ارزان‌ترین کرایه بزرگسال
+                best = None
+                best_price = None
+                for p in prices:
+                    adl = next(
+                        (pf.get("TotalFare") for pf in (p.get("PassengerFares") or []) if pf.get("PaxType") == "ADL"),
+                        None,
+                    )
+                    if adl is None:
+                        continue
+                    price = to_toman(adl)
+                    if price <= 0:
+                        continue
+                    if best_price is None or price < best_price:
+                        best_price = price
+                        best = p
+
+                if not best or best_price is None:
+                    continue
+
+                seats = best.get("Capacity")
+                try:
+                    seats = int(seats) if seats is not None else 9
+                except Exception:
+                    seats = 9
+                if seats == 0:
+                    continue
+
+                segments = fl.get("Segments") or []
+                legs = [leg for s in segments for leg in (s.get("Legs") or [])]
+                if not legs:
+                    continue
+
+                leave = legs[0].get("DepartureTime") or ""
+                time_str = leave[11:16] if len(leave) >= 16 else (leave[:5] if leave else "-")
+
+                airline = ((legs[0].get("Airline") or {}).get("PersianTitle")) or legs[0].get("AirlineCode") or "-"
+                flight_no = f"{legs[0].get('AirlineCode', '')} {legs[0].get('FlightNumber', '')}".strip()
+
+                flights.append({
+                    "price": best_price,
+                    "airline": airline,
+                    "flight_no": flight_no,
+                    "time": time_str,
+                    "seats": seats,
+                    "date": date_str,
+                    "origin": origin,
+                    "destination": destination,
+                    "preferred": is_preferred_time(time_str),
+                    "source": "mrbilit",
+                    "charter": bool(best.get("IsCharter")),
+                })
+            except Exception as e:
+                print(f"MrBilit parse error: {e}")
+                continue
+
+        return sorted(flights, key=lambda x: (x["price"], 0 if x["preferred"] else 1))
+    except Exception as e:
+        print(f"Error MrBilit {origin}-{destination}: {e}")
+        return []
 
 
 def search_alibaba(origin: str, destination: str, date_str: str):
@@ -111,9 +202,8 @@ def search_alibaba(origin: str, destination: str, date_str: str):
         "child": 0,
         "infant": 0,
     }
-
     try:
-        r = requests.get(base, params=params, headers=HEADERS, timeout=25)
+        r = requests.get(base, params=params, headers=ALIBABA_HEADERS, timeout=25)
         if r.status_code != 200:
             print(f"Alibaba status {r.status_code} for {origin}-{destination} {date_str}")
             return []
@@ -124,43 +214,33 @@ def search_alibaba(origin: str, destination: str, date_str: str):
             result.get("departing")
             or result.get("availableFlights")
             or result.get("flights")
-            or result.get("departureFlights")
             or []
         )
-
-        # بعضی پاسخ‌ها داخل groups هستند
-        if not departing and isinstance(result, dict):
-            groups = result.get("groups") or result.get("flightGroups") or []
-            for g in groups:
-                items = g.get("flights") or g.get("departing") or []
-                departing.extend(items)
 
         flights = []
         for f in departing:
             try:
-                price = extract_price(f)
+                price_raw = f.get("price") or f.get("adultPrice") or f.get("fare") or 0
+                if isinstance(price_raw, dict):
+                    price_raw = price_raw.get("adult") or price_raw.get("amount") or 0
+                price = to_toman(price_raw)
                 if price <= 0:
                     continue
 
                 seats = f.get("seat") or f.get("availableSeats") or f.get("remainingSeats")
-                if seats is None:
-                    seats = 9  # نامشخص = فرض موجود
                 try:
-                    seats = int(seats)
+                    seats = int(seats) if seats is not None else 9
                 except Exception:
                     seats = 9
                 if seats == 0:
                     continue
 
-                airline = f.get("airlineName") or f.get("airline") or f.get("carrierName") or "-"
+                airline = f.get("airlineName") or f.get("airline") or "-"
                 if isinstance(airline, dict):
-                    airline = airline.get("name") or airline.get("fa") or "-"
+                    airline = airline.get("name") or "-"
                 flight_no = f.get("flightNumber") or f.get("flightNo") or ""
-                leave = f.get("leaveDateTime") or f.get("departureDateTime") or f.get("departureTime") or ""
-                if "T" in str(leave):
-                    time_str = str(leave).split("T")[1][:5]
-                else:
-                    time_str = str(leave)[:5] if leave else "-"
+                leave = f.get("leaveDateTime") or f.get("departureDateTime") or ""
+                time_str = leave.split("T")[1][:5] if "T" in str(leave) else (str(leave)[:5] if leave else "-")
 
                 flights.append({
                     "price": price,
@@ -173,15 +253,23 @@ def search_alibaba(origin: str, destination: str, date_str: str):
                     "destination": destination,
                     "preferred": is_preferred_time(time_str),
                     "source": "alibaba",
+                    "charter": False,
                 })
-            except Exception as e:
-                print(f"parse flight error: {e}")
+            except Exception:
                 continue
 
-        return sorted(flights, key=lambda x: (x["price"], 0 if x["preferred"] else 1))
+        return sorted(flights, key=lambda x: x["price"])
     except Exception as e:
-        print(f"Error searching {origin}-{destination}: {e}")
+        print(f"Error Alibaba {origin}-{destination}: {e}")
         return []
+
+
+def search_all(origin: str, destination: str, date_str: str):
+    """جستجو از هر دو منبع و ادغام بر اساس ارزان‌ترین"""
+    mb = search_mrbilit(origin, destination, date_str)
+    ab = search_alibaba(origin, destination, date_str)
+    combined = mb + ab
+    return sorted(combined, key=lambda x: (x["price"], 0 if x.get("preferred") else 1))
 
 
 def should_send_heartbeat() -> bool:
@@ -191,13 +279,15 @@ def should_send_heartbeat() -> bool:
 
 def format_flight_block(f: dict) -> str:
     pref = " ⭐" if f.get("preferred") else ""
+    src = "مستربلیط" if f.get("source") == "mrbilit" else "علی‌بابا"
+    charter = " | چارتر" if f.get("charter") else ""
     return (
         f"✈️ <b>{f['route']}</b>{pref}\n"
         f"📅 {f['date']}  ⏰ {f['time']}\n"
-        f"🏢 {f['airline']} {f.get('flight_no', '')}\n"
-        f"💰 <b>{f['price']:,} تومان</b> | صندلی: {f['seats']}\n"
-        f"🔗 <a href=\"{f['link_alibaba']}\">علی‌بابا</a> | "
-        f"<a href=\"{f['link_flytoday']}\">فلای‌تودی</a>"
+        f"🏢 {f['airline']} {f.get('flight_no', '')}{charter}\n"
+        f"💰 <b>{f['price']:,} تومان</b> | صندلی: {f['seats']} | منبع: {src}\n"
+        f"🔗 <a href=\"{f['link_mrbilit']}\">مستربلیط</a> | "
+        f"<a href=\"{f['link_alibaba']}\">علی‌بابا</a>"
     )
 
 
@@ -209,7 +299,7 @@ def main():
         return
 
     mode = config.get("mode", "south")
-    days = int(config.get("days", 5))
+    days = int(config.get("days", 7))
     threshold = int(config.get("threshold", 5000000))
     warning_threshold = int(config.get("warning_threshold", 8000000))
 
@@ -234,18 +324,18 @@ def main():
             dest = route["destination"]
             name = route.get("name", f"{origin} → {dest}")
 
-            flights = search_alibaba(origin, dest, date_str)
+            flights = search_all(origin, dest, date_str)
             if not flights:
                 continue
 
             cheapest = flights[0]
-            print(f"{name} | {date_str} | cheapest: {cheapest['price']:,} Toman")
+            print(f"{name} | {date_str} | {cheapest['price']:,} | {cheapest['source']}")
 
             item = {
                 "route": name,
                 "date": date_str,
                 "link_alibaba": make_alibaba_link(origin, dest, date_str),
-                "link_flytoday": make_flytoday_link(origin, dest, date_str),
+                "link_mrbilit": make_mrbilit_link(origin, dest, date_str),
                 **cheapest,
             }
             all_cheapest.append(item)
@@ -291,8 +381,7 @@ def main():
                 for f in all_cheapest[:3]:
                     lines.append(format_flight_block(f) + "\n")
             else:
-                lines.append("📉 در این دور هیچ پروازی از علی‌بابا برنگشت.")
-                lines.append("ممکن است برای این تاریخ‌ها ظرفیت نباشد یا API موقتاً قطع باشد.")
+                lines.append("📉 در این دور هیچ پروازی از مستربلیط/علی‌بابا برنگشت.")
             send_telegram("\n".join(lines))
 
     print("Done.")
