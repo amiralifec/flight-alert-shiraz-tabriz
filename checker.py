@@ -9,6 +9,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 
@@ -60,6 +61,12 @@ def send_telegram(text: str):
         return False
 
 
+def make_alibaba_link(origin: str, destination: str, date_str: str) -> str:
+    """لینک جستجوی مستقیم در علی‌بابا"""
+    # فرمت تقریبی لینک جستجوی علی‌بابا
+    return f"https://www.alibaba.ir/flights/{origin}-{destination}?departing={date_str}&adult=1&child=0&infant=0"
+
+
 def search_alibaba(origin: str, destination: str, date_str: str):
     base = "https://ws.alibaba.ir/api/v1/flights/domestic/available"
     params = {
@@ -105,6 +112,8 @@ def search_alibaba(origin: str, destination: str, date_str: str):
                     "time": time_str,
                     "seats": seats,
                     "date": date_str,
+                    "origin": origin,
+                    "destination": destination,
                 })
             except Exception:
                 continue
@@ -118,7 +127,7 @@ def search_alibaba(origin: str, destination: str, date_str: str):
 def should_send_heartbeat() -> bool:
     """هر حدود ۲.۵ ساعت یک‌بار پیام زنده بودن بفرست (بر اساس زمان ایران)"""
     now = now_iran()
-    return now.minute == 30 and now.hour % 5 == 0
+    return now.minute in (0, 20, 40) and now.hour % 5 == 0
 
 
 def main():
@@ -129,7 +138,7 @@ def main():
         return
 
     mode = config.get("mode", "south")
-    days = int(config.get("days", 3))
+    days = int(config.get("days", 5))
     threshold = int(config.get("threshold", 5000000))
 
     routes = config.get("routes", {}).get(mode, [])
@@ -163,6 +172,7 @@ def main():
                 found.append({
                     "route": name,
                     "date": date_str,
+                    "link": make_alibaba_link(origin, dest, date_str),
                     **cheapest,
                 })
 
@@ -175,8 +185,9 @@ def main():
                 f"🏢 {f['airline']} {f.get('flight_no', '')}\n"
                 f"💰 <b>{f['price']:,} تومان</b>\n"
                 f"صندلی باقی‌مانده: {f['seats']}\n"
+                f"🔗 <a href=\"{f['link']}\">خرید از علی‌بابا</a>\n"
             )
-        lines.append("\nلینک خرید: https://www.alibaba.ir")
+        lines.append("\n⚡ سریع اقدام کن، ظرفیت محدود است!")
         send_telegram("\n".join(lines))
     else:
         print("No flights under threshold.")
