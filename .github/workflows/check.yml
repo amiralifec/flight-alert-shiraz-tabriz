@@ -2,9 +2,12 @@ name: Flight Price Checker
 
 on:
   schedule:
-    # هر ۲۰ دقیقه یک‌بار
+    # هر ۲۰ دقیقه یک‌بار (جستجوی قیمت)
     - cron: "*/20 * * * *"
-  workflow_dispatch:  # امکان اجرای دستی
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   check:
@@ -27,3 +30,17 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           FORCE_HEARTBEAT: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
         run: python checker.py
+
+      - name: Save heartbeat state
+        run: |
+          if [ -f last_heartbeat.json ]; then
+            git config user.name "flight-bot"
+            git config user.email "flight-bot@users.noreply.github.com"
+            git add last_heartbeat.json
+            if git diff --staged --quiet; then
+              echo "No heartbeat state change"
+            else
+              git commit -m "chore: update last_heartbeat"
+              git push
+            fi
+          fi
