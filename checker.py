@@ -3,7 +3,7 @@
 Flight price checker for Shiraz / Asaluyeh ↔ Tabriz
 - Dual threshold: warning (8M) + urgent (5M)
 - Prefer early morning / late night flights
-- Track lowest prices in heartbeat
+- Heartbeat always shows cheapest prices + links
 - Links to Alibaba + FlyToday
 """
 
@@ -81,6 +81,26 @@ def is_preferred_time(time_str: str) -> bool:
     return h <= 8 or h >= 21
 
 
+def extract_price(f: dict) -> int:
+    price_rial = f.get("price") or f.get("adultPrice") or f.get("fare") or f.get("totalPrice") or 0
+    if isinstance(price_rial, dict):
+        price_rial = (
+            price_rial.get("adult")
+            or price_rial.get("amount")
+            or price_rial.get("total")
+            or price_rial.get("value")
+            or 0
+        )
+    try:
+        price_rial = int(price_rial)
+    except Exception:
+        return 0
+    # اگر خیلی بزرگ بود احتمالاً ریال است
+    if price_rial > 100000:
+        return price_rial // 10
+    return price_rial
+
+
 def search_alibaba(origin: str, destination: str, date_str: str):
     base = "https://ws.alibaba.ir/api/v1/flights/domestic/available"
     params = {
@@ -93,31 +113,54 @@ def search_alibaba(origin: str, destination: str, date_str: str):
     }
 
     try:
-        r = requests.get(base, params=params, headers=HEADERS, timeout=20)
+        r = requests.get(base, params=params, headers=HEADERS, timeout=25)
         if r.status_code != 200:
             print(f"Alibaba status {r.status_code} for {origin}-{destination} {date_str}")
             return []
 
         data = r.json()
-        result = data.get("result") or {}
-        departing = result.get("departing") or result.get("availableFlights") or []
+        result = data.get("result") or data.get("data") or {}
+        departing = (
+            result.get("departing")
+            or result.get("availableFlights")
+            or result.get("flights")
+            or result.get("departureFlights")
+            or []
+        )
+
+        # بعضی پاسخ‌ها داخل groups هستند
+        if not departing and isinstance(result, dict):
+            groups = result.get("groups") or result.get("flightGroups") or []
+            for g in groups:
+                items = g.get("flights") or g.get("departing") or []
+                departing.extend(items)
 
         flights = []
         for f in departing:
             try:
-                price_rial = f.get("price") or f.get("adultPrice") or f.get("fare") or 0
-                if isinstance(price_rial, dict):
-                    price_rial = price_rial.get("adult") or price_rial.get("amount") or 0
-                price = int(price_rial) // 10 if price_rial > 100000 else int(price_rial)
+                price = extract_price(f)
+                if price <= 0:
+                    continue
 
-                seats = f.get("seat") or f.get("availableSeats") or f.get("remainingSeats") or 0
+                seats = f.get("seat") or f.get("availableSeats") or f.get("remainingSeats")
+                if seats is None:
+                    seats = 9  # نامشخص = فرض موجود
+                try:
+                    seats = int(seats)
+                except Exception:
+                    seats = 9
                 if seats == 0:
                     continue
 
                 airline = f.get("airlineName") or f.get("airline") or f.get("carrierName") or "-"
+                if isinstance(airline, dict):
+                    airline = airline.get("name") or airline.get("fa") or "-"
                 flight_no = f.get("flightNumber") or f.get("flightNo") or ""
-                leave = f.get("leaveDateTime") or f.get("departureDateTime") or ""
-                time_str = leave.split("T")[1][:5] if "T" in leave else leave
+                leave = f.get("leaveDateTime") or f.get("departureDateTime") or f.get("departureTime") or ""
+                if "T" in str(leave):
+                    time_str = str(leave).split("T")[1][:5]
+                else:
+                    time_str = str(leave)[:5] if leave else "-"
 
                 flights.append({
                     "price": price,
@@ -131,7 +174,8 @@ def search_alibaba(origin: str, destination: str, date_str: str):
                     "preferred": is_preferred_time(time_str),
                     "source": "alibaba",
                 })
-            except Exception:
+            except Exception as e:
+                print(f"parse flight error: {e}")
                 continue
 
         return sorted(flights, key=lambda x: (x["price"], 0 if x["preferred"] else 1))
@@ -141,9 +185,20 @@ def search_alibaba(origin: str, destination: str, date_str: str):
 
 
 def should_send_heartbeat() -> bool:
-    """حدود هر ۲ ساعت یک‌بار (ساعت‌های زوج به وقت ایران)"""
     now = now_iran()
     return now.hour % 2 == 0 and now.minute < 35
+
+
+def format_flight_block(f: dict) -> str:
+    pref = " ⭐" if f.get("preferred") else ""
+    return (
+        f"✈️ <b>{f['route']}</b>{pref}\n"
+        f"📅 {f['date']}  ⏰ {f['time']}\n"
+        f"🏢 {f['airline']} {f.get('flight_no', '')}\n"
+        f"💰 <b>{f['price']:,} تومان</b> | صندلی: {f['seats']}\n"
+        f"🔗 <a href=\"{f['link_alibaba']}\">علی‌بابا</a> | "
+        f"<a href=\"{f['link_flytoday']}\">فلای‌تودی</a>"
+    )
 
 
 def main():
@@ -184,7 +239,7 @@ def main():
                 continue
 
             cheapest = flights[0]
-            print(f"{name} | {date_str} | cheapest: {cheapest['price']:,} Toman | preferred={cheapest['preferred']}")
+            print(f"{name} | {date_str} | cheapest: {cheapest['price']:,} Toman")
 
             item = {
                 "route": name,
@@ -207,31 +262,14 @@ def main():
     if urgent:
         lines = ["🚨 <b>قیمت عالی پیدا شد! سریع اقدام کن</b>\n"]
         for f in urgent[:6]:
-            pref = " ⭐ساعت مناسب" if f.get("preferred") else ""
-            seats_warn = " ⚠️ظرفیت کم" if f.get("seats", 99) <= 3 else ""
-            lines.append(
-                f"✈️ <b>{f['route']}</b>{pref}{seats_warn}\n"
-                f"📅 {f['date']}  ⏰ {f['time']}\n"
-                f"🏢 {f['airline']} {f.get('flight_no', '')}\n"
-                f"💰 <b>{f['price']:,} تومان</b> | صندلی: {f['seats']}\n"
-                f"🔗 <a href=\"{f['link_alibaba']}\">علی‌بابا</a> | "
-                f"<a href=\"{f['link_flytoday']}\">فلای‌تودی</a>\n"
-            )
+            lines.append(format_flight_block(f) + "\n")
         lines.append("\n⚡ ظرفیت محدود است، سریع رزرو کن!")
         send_telegram("\n".join(lines))
 
     elif warnings:
         lines = ["🟡 <b>قیمت خوب پیدا شد (هشدار زودهنگام)</b>\n"]
         for f in warnings[:5]:
-            pref = " ⭐ساعت مناسب" if f.get("preferred") else ""
-            lines.append(
-                f"✈️ <b>{f['route']}</b>{pref}\n"
-                f"📅 {f['date']}  ⏰ {f['time']}\n"
-                f"🏢 {f['airline']} {f.get('flight_no', '')}\n"
-                f"💰 <b>{f['price']:,} تومان</b> | صندلی: {f['seats']}\n"
-                f"🔗 <a href=\"{f['link_alibaba']}\">علی‌بابا</a> | "
-                f"<a href=\"{f['link_flytoday']}\">فلای‌تودی</a>\n"
-            )
+            lines.append(format_flight_block(f) + "\n")
         lines.append("\nاگر نزدیک‌تر به ۵ میلیون شد خبر فوری می‌دم.")
         send_telegram("\n".join(lines))
 
@@ -240,22 +278,22 @@ def main():
         force_heartbeat = os.environ.get("FORCE_HEARTBEAT", "").lower() in ("1", "true", "yes")
         if force_heartbeat or should_send_heartbeat():
             now_str = now_iran().strftime("%Y-%m-%d %H:%M")
-            msg = (
-                f"✅ <b>ربات زنده است</b>\n"
-                f"🕐 {now_str} (به وقت ایران)\n"
-                f"🔍 حالت: {mode}\n"
-                f"📅 چک کردن {days} روز آینده\n"
-                f"💰 آستانه فوری: {threshold:,} | هشدار: {warning_threshold:,}\n"
-            )
+            lines = [
+                "✅ <b>ربات زنده است</b>",
+                f"🕐 {now_str} (به وقت ایران)",
+                f"🔍 حالت: {mode}",
+                f"📅 چک کردن {days} روز آینده",
+                f"💰 آستانه فوری: {threshold:,} | هشدار: {warning_threshold:,}",
+                "",
+            ]
             if all_cheapest:
-                best = all_cheapest[0]
-                msg += (
-                    f"\n📉 ارزان‌ترین پیدا شده الان:\n"
-                    f"{best['route']} | {best['date']} | {best['price']:,} تومان"
-                )
+                lines.append("📉 <b>ارزان‌ترین‌های پیدا شده الان:</b>\n")
+                for f in all_cheapest[:3]:
+                    lines.append(format_flight_block(f) + "\n")
             else:
-                msg += "\n📉 در این دور پروازی پیدا نشد."
-            send_telegram(msg)
+                lines.append("📉 در این دور هیچ پروازی از علی‌بابا برنگشت.")
+                lines.append("ممکن است برای این تاریخ‌ها ظرفیت نباشد یا API موقتاً قطع باشد.")
+            send_telegram("\n".join(lines))
 
     print("Done.")
 
