@@ -2,8 +2,8 @@ name: Flight Price Checker
 
 on:
   schedule:
-    # هر ۲ ساعت یک‌بار (UTC)
-    - cron: "0 */2 * * *"
+    # هر ۳۰ دقیقه یک‌بار
+    - cron: "*/30 * * * *"
   workflow_dispatch:  # امکان اجرای دستی
 
 jobs:
