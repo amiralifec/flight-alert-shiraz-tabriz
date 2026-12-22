@@ -25,4 +25,5 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          FORCE_HEARTBEAT: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
         run: python checker.py
