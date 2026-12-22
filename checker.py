@@ -2,7 +2,7 @@
 """
 Flight price checker for Shiraz / Asaluyeh ↔ Tabriz
 Sources: MrBilit (primary) + Alibaba
-Dual threshold + reliable heartbeat every 3 hours
+Every run sends a Telegram message.
 """
 
 import json
@@ -13,13 +13,11 @@ from pathlib import Path
 import requests
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
-STATE_PATH = Path(__file__).parent / "last_heartbeat.json"
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
 
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
-HEARTBEAT_EVERY = timedelta(hours=3)
 
 ALIBABA_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -36,6 +34,9 @@ MRBILIT_HEADERS = {
     "Referer": "https://mrbilit.com/",
 }
 
+EMOJI_URGENT = "😍" * 40
+EMOJI_WARNING = "📣" * 30
+
 
 def now_iran():
     return datetime.now(IRAN_TZ)
@@ -44,38 +45,6 @@ def now_iran():
 def load_config():
     with open(CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)
-
-
-def load_last_heartbeat():
-    if not STATE_PATH.exists():
-        return None
-    try:
-        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-        return datetime.fromisoformat(data["last"])
-    except Exception:
-        return None
-
-
-def save_last_heartbeat():
-    STATE_PATH.write_text(
-        json.dumps({"last": now_iran().isoformat()}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    print(f"Heartbeat state saved: {STATE_PATH}")
-
-
-def should_send_heartbeat(force: bool = False) -> bool:
-    if force:
-        return True
-    last = load_last_heartbeat()
-    if last is None:
-        return True
-    # اگر timezone نداشت، فرض ایران
-    if last.tzinfo is None:
-        last = last.replace(tzinfo=IRAN_TZ)
-    elapsed = now_iran() - last
-    print(f"Last heartbeat: {last} | elapsed: {elapsed}")
-    return elapsed >= HEARTBEAT_EVERY
 
 
 def send_telegram(text: str):
@@ -316,28 +285,6 @@ def format_flight_block(f: dict) -> str:
     )
 
 
-def send_heartbeat(mode: str, days: int, threshold: int, warning_threshold: int, all_cheapest: list):
-    now_str = now_iran().strftime("%Y-%m-%d %H:%M")
-    lines = [
-        "✅ <b>ربات زنده است</b>",
-        f"🕐 {now_str} (به وقت ایران)",
-        f"🔍 حالت: {mode}",
-        f"📅 چک کردن {days} روز آینده",
-        f"💰 آستانه فوری: {threshold:,} | هشدار: {warning_threshold:,}",
-        "",
-    ]
-    if all_cheapest:
-        lines.append("📉 <b>ارزان‌ترین‌های پیدا شده الان:</b>\n")
-        for f in all_cheapest[:3]:
-            lines.append(format_flight_block(f) + "\n")
-    else:
-        lines.append("📉 در این دور هیچ پروازی از مستربلیط/علی‌بابا برنگشت.")
-    ok = send_telegram("\n".join(lines))
-    if ok:
-        save_last_heartbeat()
-    return ok
-
-
 def main():
     config = load_config()
 
@@ -396,26 +343,50 @@ def main():
     warnings.sort(key=lambda x: x["price"])
     all_cheapest.sort(key=lambda x: x["price"])
 
+    now_str = now_iran().strftime("%Y-%m-%d %H:%M")
+
     if urgent:
-        lines = ["🚨 <b>قیمت عالی پیدا شد! سریع اقدام کن</b>\n"]
+        lines = [
+            EMOJI_URGENT,
+            "",
+            "🚨 <b>قیمت عالی پیدا شد! زیر ۵ میلیون</b>",
+            f"🕐 {now_str} (به وقت ایران)",
+            "",
+        ]
         for f in urgent[:6]:
             lines.append(format_flight_block(f) + "\n")
-        lines.append("\n⚡ ظرفیت محدود است، سریع رزرو کن!")
+        lines.append("⚡ ظرفیت محدود است، سریع رزرو کن!")
         send_telegram("\n".join(lines))
 
     elif warnings:
-        lines = ["🟡 <b>قیمت خوب پیدا شد (هشدار زودهنگام)</b>\n"]
+        lines = [
+            EMOJI_WARNING,
+            "",
+            "📣 <b>قیمت خوب پیدا شد! زیر ۸ میلیون</b>",
+            f"🕐 {now_str} (به وقت ایران)",
+            "",
+        ]
         for f in warnings[:5]:
             lines.append(format_flight_block(f) + "\n")
-        lines.append("\nاگر نزدیک‌تر به ۵ میلیون شد خبر فوری می‌دم.")
+        lines.append("اگر نزدیک‌تر به ۵ میلیون شد با 😍 خبر می‌دم.")
         send_telegram("\n".join(lines))
 
-    # پیام زنده بودن: هر ۳ ساعت یک‌بار (حتی اگر هشدار هم فرستاده شده باشد)
-    force_heartbeat = os.environ.get("FORCE_HEARTBEAT", "").lower() in ("1", "true", "yes")
-    if should_send_heartbeat(force=force_heartbeat):
-        send_heartbeat(mode, days, threshold, warning_threshold, all_cheapest)
     else:
-        print("Heartbeat not due yet.")
+        lines = [
+            "✅ <b>ربات زنده است</b>",
+            f"🕐 {now_str} (به وقت ایران)",
+            f"🔍 حالت: {mode}",
+            f"📅 چک کردن {days} روز آینده",
+            f"💰 آستانه فوری: {threshold:,} | هشدار: {warning_threshold:,}",
+            "",
+        ]
+        if all_cheapest:
+            lines.append("📉 <b>ارزان‌ترین‌های پیدا شده الان:</b>\n")
+            for f in all_cheapest[:3]:
+                lines.append(format_flight_block(f) + "\n")
+        else:
+            lines.append("📉 در این دور هیچ پروازی از مستربلیط/علی‌بابا برنگشت.")
+        send_telegram("\n".join(lines))
 
     print("Done.")
 
