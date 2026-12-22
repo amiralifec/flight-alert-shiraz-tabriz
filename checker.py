@@ -2,7 +2,7 @@
 """
 Flight price checker for Shiraz / Asaluyeh ↔ Tabriz
 Sends Telegram alert when price drops below threshold.
-Also sends a heartbeat message every ~5 successful runs.
+Also sends a heartbeat message approximately every 2.5 hours.
 """
 
 import json
@@ -13,7 +13,6 @@ from pathlib import Path
 import requests
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
-COUNTER_PATH = Path(__file__).parent / "run_counter.txt"
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
@@ -30,22 +29,6 @@ HEADERS = {
 def load_config():
     with open(CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)
-
-
-def get_run_count():
-    try:
-        if COUNTER_PATH.exists():
-            return int(COUNTER_PATH.read_text().strip() or "0")
-    except Exception:
-        pass
-    return 0
-
-
-def save_run_count(count: int):
-    try:
-        COUNTER_PATH.write_text(str(count))
-    except Exception:
-        pass
 
 
 def send_telegram(text: str):
@@ -125,6 +108,13 @@ def search_alibaba(origin: str, destination: str, date_str: str):
         return []
 
 
+def should_send_heartbeat() -> bool:
+    """هر حدود ۲.۵ ساعت یک‌بار پیام زنده بودن بفرست (بر اساس زمان)"""
+    now = datetime.utcnow()
+    # هر ۳۰ دقیقه اجرا می‌شود. در ساعات زوج و دقیقه ۳۰ پیام بفرست → تقریبا هر ۲.۵ ساعت
+    return now.minute == 30 and now.hour % 5 == 0
+
+
 def main():
     config = load_config()
 
@@ -145,7 +135,6 @@ def main():
 
     today = datetime.now()
     found = []
-    checked_count = 0
 
     for day_offset in range(days):
         date = today + timedelta(days=day_offset)
@@ -157,7 +146,6 @@ def main():
             name = route.get("name", f"{origin} → {dest}")
 
             flights = search_alibaba(origin, dest, date_str)
-            checked_count += 1
 
             if not flights:
                 continue
@@ -171,11 +159,6 @@ def main():
                     "date": date_str,
                     **cheapest,
                 })
-
-    # افزایش شمارنده اجرا
-    run_count = get_run_count() + 1
-    save_run_count(run_count)
-    print(f"Run count: {run_count}")
 
     if found:
         lines = ["🚨 <b>قیمت مناسب پیدا شد!</b>\n"]
@@ -191,16 +174,16 @@ def main():
         send_telegram("\n".join(lines))
     else:
         print("No flights under threshold.")
-        # هر ۵ بار یک پیام زنده بودن بفرست
-        if run_count % 5 == 0:
+        # برای تست دستی یا زمان مناسب، پیام زنده بودن بفرست
+        force_heartbeat = os.environ.get("FORCE_HEARTBEAT", "").lower() in ("1", "true", "yes")
+        if force_heartbeat or should_send_heartbeat():
             now = datetime.now().strftime("%Y-%m-%d %H:%M")
             msg = (
-                f"✅ ربات زنده است\n"
+                f"✅ <b>ربات زنده است</b>\n"
                 f"🕐 {now}\n"
                 f"🔍 حالت: {mode}\n"
                 f"📅 چک کردن {days} روز آینده\n"
-                f"💰 آستانه: {threshold:,} تومان\n"
-                f"تعداد اجرا تا الان: {run_count}"
+                f"💰 آستانه: {threshold:,} تومان"
             )
             send_telegram(msg)
 
