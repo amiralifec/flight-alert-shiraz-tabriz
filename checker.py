@@ -2,18 +2,18 @@
 """
 Flight price checker for Shiraz / Asaluyeh ↔ Tabriz
 Sends Telegram alert when price drops below threshold.
+Also sends a heartbeat message every ~5 successful runs.
 """
 
 import json
 import os
-import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import requests
 
-# -------------------- Config --------------------
 CONFIG_PATH = Path(__file__).parent / "config.json"
+COUNTER_PATH = Path(__file__).parent / "run_counter.txt"
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
@@ -32,11 +32,27 @@ def load_config():
         return json.load(f)
 
 
+def get_run_count():
+    try:
+        if COUNTER_PATH.exists():
+            return int(COUNTER_PATH.read_text().strip() or "0")
+    except Exception:
+        pass
+    return 0
+
+
+def save_run_count(count: int):
+    try:
+        COUNTER_PATH.write_text(str(count))
+    except Exception:
+        pass
+
+
 def send_telegram(text: str):
     if not TELEGRAM_TOKEN or not CHAT_ID:
         print("TELEGRAM_TOKEN or CHAT_ID missing")
         print(text)
-        return
+        return False
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
         "chat_id": CHAT_ID,
@@ -48,16 +64,13 @@ def send_telegram(text: str):
         r = requests.post(url, json=payload, timeout=15)
         r.raise_for_status()
         print("Telegram message sent")
+        return True
     except Exception as e:
         print(f"Failed to send Telegram: {e}")
+        return False
 
 
 def search_alibaba(origin: str, destination: str, date_str: str):
-    """
-    Try to fetch domestic flights from Alibaba.
-    Returns list of dicts with price (toman), airline, time, seats or empty list.
-    """
-    # Common pattern used by community scripts
     base = "https://ws.alibaba.ir/api/v1/flights/domestic/available"
     params = {
         "origin": origin,
@@ -81,7 +94,6 @@ def search_alibaba(origin: str, destination: str, date_str: str):
         flights = []
         for f in departing:
             try:
-                # Price is usually in Rial on API → convert to Toman
                 price_rial = f.get("price") or f.get("adultPrice") or f.get("fare") or 0
                 if isinstance(price_rial, dict):
                     price_rial = price_rial.get("adult") or price_rial.get("amount") or 0
@@ -133,6 +145,7 @@ def main():
 
     today = datetime.now()
     found = []
+    checked_count = 0
 
     for day_offset in range(days):
         date = today + timedelta(days=day_offset)
@@ -144,6 +157,8 @@ def main():
             name = route.get("name", f"{origin} → {dest}")
 
             flights = search_alibaba(origin, dest, date_str)
+            checked_count += 1
+
             if not flights:
                 continue
 
@@ -157,24 +172,38 @@ def main():
                     **cheapest,
                 })
 
-    if not found:
+    # افزایش شمارنده اجرا
+    run_count = get_run_count() + 1
+    save_run_count(run_count)
+    print(f"Run count: {run_count}")
+
+    if found:
+        lines = ["🚨 <b>قیمت مناسب پیدا شد!</b>\n"]
+        for f in found:
+            lines.append(
+                f"✈️ <b>{f['route']}</b>\n"
+                f"📅 {f['date']}  ⏰ {f['time']}\n"
+                f"🏢 {f['airline']} {f.get('flight_no', '')}\n"
+                f"💰 <b>{f['price']:,} تومان</b>\n"
+                f"صندلی باقی‌مانده: {f['seats']}\n"
+            )
+        lines.append("\nلینک خرید: https://www.alibaba.ir")
+        send_telegram("\n".join(lines))
+    else:
         print("No flights under threshold.")
-        return
+        # هر ۵ بار یک پیام زنده بودن بفرست
+        if run_count % 5 == 0:
+            now = datetime.now().strftime("%Y-%m-%d %H:%M")
+            msg = (
+                f"✅ ربات زنده است\n"
+                f"🕐 {now}\n"
+                f"🔍 حالت: {mode}\n"
+                f"📅 چک کردن {days} روز آینده\n"
+                f"💰 آستانه: {threshold:,} تومان\n"
+                f"تعداد اجرا تا الان: {run_count}"
+            )
+            send_telegram(msg)
 
-    # Build message
-    lines = ["🚨 <b>قیمت مناسب پیدا شد!</b>\n"]
-    for f in found:
-        lines.append(
-            f"✈️ <b>{f['route']}</b>\n"
-            f"📅 {f['date']}  ⏰ {f['time']}\n"
-            f"🏢 {f['airline']} {f.get('flight_no', '')}\n"
-            f"💰 <b>{f['price']:,} تومان</b>\n"
-            f"صندلی باقی‌مانده: {f['seats']}\n"
-        )
-    lines.append("\nلینک خرید: https://www.alibaba.ir")
-
-    message = "\n".join(lines)
-    send_telegram(message)
     print("Done.")
 
 
