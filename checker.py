@@ -7,7 +7,7 @@ Also sends a heartbeat message approximately every 2.5 hours.
 
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -17,6 +17,9 @@ CONFIG_PATH = Path(__file__).parent / "config.json"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
 
+# ساعت ایران (UTC+3:30)
+IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
@@ -24,6 +27,10 @@ HEADERS = {
     "Origin": "https://www.alibaba.ir",
     "ab-channel": "WEB-NEW,PRODUCTION,CSR,www.alibaba.ir,N,Chrome,120.0.0.0,N,N,Windows",
 }
+
+
+def now_iran():
+    return datetime.now(IRAN_TZ)
 
 
 def load_config():
@@ -109,9 +116,8 @@ def search_alibaba(origin: str, destination: str, date_str: str):
 
 
 def should_send_heartbeat() -> bool:
-    """هر حدود ۲.۵ ساعت یک‌بار پیام زنده بودن بفرست (بر اساس زمان)"""
-    now = datetime.utcnow()
-    # هر ۳۰ دقیقه اجرا می‌شود. در ساعات زوج و دقیقه ۳۰ پیام بفرست → تقریبا هر ۲.۵ ساعت
+    """هر حدود ۲.۵ ساعت یک‌بار پیام زنده بودن بفرست (بر اساس زمان ایران)"""
+    now = now_iran()
     return now.minute == 30 and now.hour % 5 == 0
 
 
@@ -133,7 +139,7 @@ def main():
 
     print(f"Mode: {mode} | Days: {days} | Threshold: {threshold:,} Toman")
 
-    today = datetime.now()
+    today = now_iran()
     found = []
 
     for day_offset in range(days):
@@ -174,13 +180,12 @@ def main():
         send_telegram("\n".join(lines))
     else:
         print("No flights under threshold.")
-        # برای تست دستی یا زمان مناسب، پیام زنده بودن بفرست
         force_heartbeat = os.environ.get("FORCE_HEARTBEAT", "").lower() in ("1", "true", "yes")
         if force_heartbeat or should_send_heartbeat():
-            now = datetime.now().strftime("%Y-%m-%d %H:%M")
+            now_str = now_iran().strftime("%Y-%m-%d %H:%M")
             msg = (
                 f"✅ <b>ربات زنده است</b>\n"
-                f"🕐 {now}\n"
+                f"🕐 {now_str} (به وقت ایران)\n"
                 f"🔍 حالت: {mode}\n"
                 f"📅 چک کردن {days} روز آینده\n"
                 f"💰 آستانه: {threshold:,} تومان"
