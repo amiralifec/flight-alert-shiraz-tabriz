@@ -77,7 +77,6 @@ def parse_hour(time_str: str) -> int:
 
 
 def is_preferred_time(time_str: str) -> bool:
-    """صبح زود (۵–۸) یا شب (۲۱–۲۴) معمولاً ارزان‌تر"""
     h = parse_hour(time_str)
     return h <= 8 or h >= 21
 
@@ -135,7 +134,6 @@ def search_alibaba(origin: str, destination: str, date_str: str):
             except Exception:
                 continue
 
-        # ارزان‌تر اول، بعد پروازهای ترجیحی ساعت
         return sorted(flights, key=lambda x: (x["price"], 0 if x["preferred"] else 1))
     except Exception as e:
         print(f"Error searching {origin}-{destination}: {e}")
@@ -143,8 +141,9 @@ def search_alibaba(origin: str, destination: str, date_str: str):
 
 
 def should_send_heartbeat() -> bool:
+    """حدود هر ۲ ساعت یک‌بار (ساعت‌های زوج به وقت ایران)"""
     now = now_iran()
-    return now.minute in (0, 20, 40) and now.hour % 5 == 0
+    return now.hour % 2 == 0 and now.minute < 35
 
 
 def main():
@@ -169,7 +168,7 @@ def main():
     today = now_iran()
     urgent = []
     warnings = []
-    all_cheapest = []  # برای نمایش در heartbeat
+    all_cheapest = []
 
     for day_offset in range(days):
         date = today + timedelta(days=day_offset)
@@ -201,7 +200,6 @@ def main():
             elif cheapest["price"] <= warning_threshold:
                 warnings.append(item)
 
-    # مرتب‌سازی بر اساس قیمت
     urgent.sort(key=lambda x: x["price"])
     warnings.sort(key=lambda x: x["price"])
     all_cheapest.sort(key=lambda x: x["price"])
