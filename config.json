@@ -3,6 +3,8 @@
   "mode": "south",
   "days": 5,
   "threshold": 5000000,
+  "warning_threshold": 8000000,
+  "prefer_times": true,
   "routes": {
     "south": [
       {"origin": "PGU", "destination": "TBZ", "name": "عسلویه → تبریز"},
